@@ -1,0 +1,13 @@
+*.apk
+*.idsig
+*.dex
+*.class
+bin/
+obj/
+gen/
+build/
+*.keystore
+*.jks
+*.pk8
+*.pem
+*.bak
