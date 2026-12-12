@@ -5,6 +5,7 @@ import android.content.*;
 import android.graphics.*;
 import android.graphics.drawable.*;
 import android.media.*;
+import android.net.*;
 import android.os.*;
 import android.text.*;
 import android.view.*;
@@ -15,10 +16,12 @@ import org.json.*;
 
 public class MainActivity extends Activity {
     private FrameLayout root;
+    private ImageView bgImage;
+    private View bgTint;
     private View homeScreen, notesScreen, infoScreen, settingsScreen, editorScreen;
     private InkCanvasView canvasView;
     private EditText titleInput;
-    private TextView zoomLabel, saveBtn;
+    private TextView zoomLabel, saveBtn, undoBtn, redoBtn;
     private SeekBar sizeSlider;
     private LinearLayout brushPopup, colorPopup, textPopup, layersPopup, layersList, notesList;
     private View btnBrush, btnEraser, btnColor, btnText, btnLayers, colorDot;
@@ -31,8 +34,16 @@ public class MainActivity extends Activity {
         super.onCreate(savedInstanceState);
         prefs = getSharedPreferences("ink_prefs", MODE_PRIVATE);
         try { toneGen = new ToneGenerator(AudioManager.STREAM_SYSTEM, 35); } catch (Exception ignored) {}
+
         root = new FrameLayout(this);
         root.setBackgroundColor(0xFFE9E8E4);
+        bgImage = new ImageView(this);
+        bgImage.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        root.addView(bgImage, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        bgTint = new View(this);
+        root.addView(bgTint, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        applyCustomBackground();
+
         setContentView(root);
         homeScreen = buildHome();
         notesScreen = buildNotes();
@@ -45,6 +56,98 @@ public class MainActivity extends Activity {
         root.addView(settingsScreen);
         root.addView(editorScreen);
         showScreen(homeScreen);
+        applyCustomBackground();
+    }
+
+
+    private void applyAdaptiveTextColors(View v, boolean dark) {
+        if (v instanceof TextView && !(v instanceof EditText)) {
+            TextView tv = (TextView) v;
+            if (tv.getBackground() == null) {
+                int cur = tv.getCurrentTextColor();
+                if (dark) {
+                    if (cur == 0xFF285884) tv.setTextColor(0xFF8EC5FC);
+                    else if (cur == 0xFF3A3A3C) tv.setTextColor(0xFFFFFFFF);
+                    else if (cur == 0xFF6E6D68) tv.setTextColor(0xFFDCDCE0);
+                } else {
+                    if (cur == 0xFF8EC5FC) tv.setTextColor(0xFF285884);
+                    else if (cur == 0xFFFFFFFF) tv.setTextColor(0xFF3A3A3C);
+                    else if (cur == 0xFFDCDCE0) tv.setTextColor(0xFF6E6D68);
+                }
+            }
+        } else if (v instanceof ViewGroup) {
+            ViewGroup vg = (ViewGroup) v;
+            for (int i = 0; i < vg.getChildCount(); i++) applyAdaptiveTextColors(vg.getChildAt(i), dark);
+        }
+    }
+
+    private boolean isBgDark(Bitmap bmp, int overlayOpacity) {
+        if (bmp == null || overlayOpacity >= 65) return false;
+        long sum = 0; int count = 0;
+        int stepX = Math.max(1, bmp.getWidth() / 20);
+        int stepY = Math.max(1, bmp.getHeight() / 20);
+        for (int x = 0; x < bmp.getWidth(); x += stepX) {
+            for (int y = 0; y < bmp.getHeight(); y += stepY) {
+                int c = bmp.getPixel(x, y);
+                sum += 0.299 * Color.red(c) + 0.587 * Color.green(c) + 0.114 * Color.blue(c);
+                count++;
+            }
+        }
+        double avgBmp = count > 0 ? (double) sum / count : 230.0;
+        double f = overlayOpacity / 100.0;
+        return (avgBmp * (1.0 - f) + 233.0 * f) < 135.0;
+    }
+
+    private void updateThemeMode(boolean dark) {
+        if (root != null) applyAdaptiveTextColors(root, dark);
+        if (titleInput != null) titleInput.setTextColor(dark ? 0xFFFFFFFF : 0xFF3A3A3C);
+        View topBar = root != null ? root.findViewById(9001) : null;
+        View botBar = root != null ? root.findViewById(9002) : null;
+        if (topBar != null) topBar.setBackgroundColor(dark ? 0xFF1C1C1E : 0xFFE9E8E4);
+        if (botBar != null) botBar.setBackgroundColor(dark ? 0xFF1C1C1E : 0xFFE9E8E4);
+    }
+
+    private void applyCustomBackground() {
+        File bgFile = new File(getFilesDir(), "custom_bg.png");
+        int opacity = prefs.getInt("bg_opacity", 75);
+        if (bgFile.exists()) {
+            Bitmap bmp = BitmapFactory.decodeFile(bgFile.getAbsolutePath());
+            if (bmp != null) {
+                bgImage.setImageBitmap(bmp);
+                bgImage.setVisibility(View.VISIBLE);
+                int alpha = Math.round((opacity / 100f) * 245f);
+                bgTint.setBackgroundColor(Color.argb(alpha, 0xE9, 0xE8, 0xE4));
+                bgTint.setVisibility(View.VISIBLE);
+                updateThemeMode(isBgDark(bmp, opacity));
+                return;
+            }
+        }
+        bgImage.setVisibility(View.GONE);
+        bgTint.setVisibility(View.GONE);
+        updateThemeMode(false);
+    }
+
+    @Override
+    protected void onActivityResult(int req, int res, Intent data) {
+        super.onActivityResult(req, res, data);
+        if (req == 101 && res == RESULT_OK && data != null && data.getData() != null) {
+            try {
+                InputStream is = getContentResolver().openInputStream(data.getData());
+                Bitmap bmp = BitmapFactory.decodeStream(is);
+                if (is != null) is.close();
+                if (bmp != null) {
+                    int maxDim = 1440;
+                    if (bmp.getWidth() > maxDim || bmp.getHeight() > maxDim) {
+                        float r = Math.min((float) maxDim / bmp.getWidth(), (float) maxDim / bmp.getHeight());
+                        bmp = Bitmap.createScaledBitmap(bmp, Math.round(bmp.getWidth() * r), Math.round(bmp.getHeight() * r), true);
+                    }
+                    FileOutputStream fos = new FileOutputStream(new File(getFilesDir(), "custom_bg.png"));
+                    bmp.compress(Bitmap.CompressFormat.PNG, 90, fos);
+                    fos.close();
+                    applyCustomBackground();
+                }
+            } catch (Exception ignored) {}
+        }
     }
 
     private void tapSound() {
@@ -86,14 +189,14 @@ public class MainActivity extends Activity {
         h.setPadding(0, 0, 0, dp(14));
         TextView back = new TextView(this);
         back.setText("\u2190");
-        back.setTextColor(0xFF2B5B84);
+        back.setTextColor(0xFF285884);
         back.setTextSize(26);
         back.setPadding(0, 0, dp(14), 0);
         back.setOnClickListener(v -> { tapSound(); showScreen(homeScreen); });
         h.addView(back);
         TextView t = new TextView(this);
         t.setText(titleText);
-        t.setTextColor(0xFF2B5B84);
+        t.setTextColor(0xFF285884);
         t.setTextSize(25);
         h.addView(t);
         return h;
@@ -132,7 +235,7 @@ public class MainActivity extends Activity {
         infoBtn.setTextSize(20);
         infoBtn.setTextColor(0xFF3A3A3C);
         infoBtn.setGravity(Gravity.CENTER);
-        infoBtn.setBackground(boxBg(0x59FFFFFF, 0xFFC8C7C2, 1, 22));
+        infoBtn.setBackground(boxBg(0xFFF2F1ED, 0xFFC8C7C2, 1, 22));
         infoBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         infoBtn.setOnClickListener(v -> { tapSound(); showScreen(infoScreen); });
         footer.addView(infoBtn);
@@ -146,7 +249,7 @@ public class MainActivity extends Activity {
         setBtn.setTextSize(20);
         setBtn.setTextColor(0xFF3A3A3C);
         setBtn.setGravity(Gravity.CENTER);
-        setBtn.setBackground(boxBg(0x59FFFFFF, 0xFFC8C7C2, 1, 22));
+        setBtn.setBackground(boxBg(0xFFF2F1ED, 0xFFC8C7C2, 1, 22));
         setBtn.setLayoutParams(new LinearLayout.LayoutParams(dp(44), dp(44)));
         setBtn.setOnClickListener(v -> { tapSound(); showScreen(settingsScreen); });
         footer.addView(setBtn);
@@ -161,7 +264,7 @@ public class MainActivity extends Activity {
         c.setTextSize(19);
         c.setTextColor(0xFF3A3A3C);
         c.setPadding(dp(18), dp(20), dp(18), dp(20));
-        c.setBackground(boxBg(0x59FFFFFF, 0xFFCECDC8, 1, 2));
+        c.setBackground(boxBg(0xFFF2F1ED, 0xFFCECDC8, 1, 2));
         c.setOnClickListener(v -> onClick.run());
         return c;
     }
@@ -172,14 +275,13 @@ public class MainActivity extends Activity {
         p.setPadding(dp(22), dp(28), dp(22), dp(22));
         p.addView(screenHeader("Info"));
         p.addView(divider());
-
         p.addView(infoSection("ABOUT", "A simple tool for drawing and taking notes."));
         p.addView(divider());
-    p.addView(infoSection("CREDITS AND LICENSE", "Designed and built by Nyx-04\n\u00A9 2026 Nyx-04 \u2022 PolyForm Noncommercial License 1.0.0"));
+        p.addView(infoSection("CREDITS AND LICENSE", "Designed and built by Nyx-04\n\u00A9 2026 Nyx-04 \u2022 PolyForm Noncommercial License 1.0.0"));
         p.addView(divider());
 
         TextView ver = new TextView(this);
-        ver.setText("v 1.0");
+        ver.setText("v 2.0");
         ver.setTextSize(14);
         ver.setTextColor(0xFF6E6D68);
         ver.setPadding(0, dp(20), 0, 0);
@@ -207,6 +309,7 @@ public class MainActivity extends Activity {
     }
 
     private View buildSettings() {
+        ScrollView sv = new ScrollView(this);
         LinearLayout p = new LinearLayout(this);
         p.setOrientation(LinearLayout.VERTICAL);
         p.setPadding(dp(22), dp(28), dp(22), dp(22));
@@ -215,19 +318,81 @@ public class MainActivity extends Activity {
 
         p.addView(prefGroup("DEFAULT BRUSH", "brush", new String[]{"Pen", "Highlighter", "Airbrush", "Brush"}, "Pen"));
         p.addView(divider());
-        p.addView(prefGroup("DEFAULT SIZE", "sizeLabel", new String[]{"Thin", "Medium", "Bold"}, "Medium"));
+        p.addView(prefGroup("DEFAULT SIZE", "sizelabel", new String[]{"Thin", "Medium", "Bold"}, "Medium"));
         p.addView(divider());
         p.addView(prefGroup("DEFAULT FONT", "font", new String[]{"sans", "serif", "mono", "cursive"}, "sans"));
         p.addView(divider());
-        p.addView(prefGroup("BUTTON SOUNDS", "soundLabel", new String[]{"On", "Off"}, "On"));
+        p.addView(prefGroup("BUTTON SOUNDS", "soundlabel", new String[]{"On", "Off"}, "On"));
+        p.addView(divider());
+
+        LinearLayout bgBox = new LinearLayout(this);
+        bgBox.setOrientation(LinearLayout.VERTICAL);
+        bgBox.setPadding(0, dp(14), 0, dp(14));
+        TextView bgLbl = new TextView(this);
+        bgLbl.setText("CUSTOM BACKGROUND");
+        bgLbl.setTextSize(11);
+        bgLbl.setTextColor(0xFF6E6D68);
+        bgLbl.setPadding(0, 0, 0, dp(8));
+        bgBox.addView(bgLbl);
+
+        LinearLayout bgRow = new LinearLayout(this);
+        bgRow.setOrientation(LinearLayout.HORIZONTAL);
+        TextView pickBgBtn = new TextView(this);
+        pickBgBtn.setText("Gallery image");
+        pickBgBtn.setTextSize(13);
+        pickBgBtn.setTextColor(0xFF285884);
+        pickBgBtn.setGravity(Gravity.CENTER);
+        pickBgBtn.setPadding(dp(4), dp(10), dp(4), dp(10));
+        pickBgBtn.setBackground(boxBg(0xFFF2F1ED, 0xFFCECDC8, 1, 2));
+        LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        pickLp.setMargins(0, 0, dp(8), 0);
+        pickBgBtn.setLayoutParams(pickLp);
+        pickBgBtn.setOnClickListener(v -> {
+            tapSound();
+            Intent pick = new Intent(Intent.ACTION_PICK);
+            pick.setType("image/*");
+            startActivityForResult(pick, 101);
+        });
+        bgRow.addView(pickBgBtn);
+
+        TextView resetBgBtn = new TextView(this);
+        resetBgBtn.setText("Reset");
+        resetBgBtn.setTextSize(13);
+        resetBgBtn.setTextColor(0xFF3A3A3C);
+        resetBgBtn.setGravity(Gravity.CENTER);
+        resetBgBtn.setPadding(dp(4), dp(10), dp(4), dp(10));
+        resetBgBtn.setBackground(boxBg(0xFFF2F1ED, 0xFFCECDC8, 1, 2));
+        resetBgBtn.setLayoutParams(new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        resetBgBtn.setOnClickListener(v -> {
+            tapSound();
+            File f = new File(getFilesDir(), "custom_bg.png");
+            if (f.exists()) f.delete();
+            applyCustomBackground();
+        });
+        bgRow.addView(resetBgBtn);
+        bgBox.addView(bgRow);
+
+        TextView ovLbl = new TextView(this);
+        ovLbl.setText("PAPER OVERLAY OPACITY");
+        ovLbl.setTextSize(11);
+        ovLbl.setTextColor(0xFF6E6D68);
+        ovLbl.setPadding(0, dp(12), 0, dp(4));
+        bgBox.addView(ovLbl);
+
+        SeekBar bgSlider = new SeekBar(this);
+        bgSlider.setMax(100);
+        bgSlider.setProgress(prefs.getInt("bg_opacity", 75));
+        bgSlider.setOnSeekBarChangeListener(new BgSeek(this));
+        bgBox.addView(bgSlider);
+        p.addView(bgBox);
         p.addView(divider());
 
         TextView clearBtn = new TextView(this);
         clearBtn.setText("Clear all projects");
         clearBtn.setTextSize(14);
-        clearBtn.setTextColor(0xFF8A3A34);
+        clearBtn.setTextColor(0xFFBA3A34);
         clearBtn.setPadding(dp(14), dp(12), dp(14), dp(12));
-        clearBtn.setBackground(boxBg(0x66FFFFFF, 0xFFC8A5A2, 1, 2));
+        clearBtn.setBackground(boxBg(0xFFF2F1ED, 0xFFC8A5A2, 1, 2));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.topMargin = dp(18);
         clearBtn.setLayoutParams(lp);
@@ -235,12 +400,20 @@ public class MainActivity extends Activity {
             tapSound();
             File dir = new File(getFilesDir(), "projects");
             if (dir.exists() && dir.listFiles() != null) {
-                for (File f : dir.listFiles()) f.delete();
+                for (File f : dir.listFiles()) deleteRecursive(f);
             }
             clearBtn.setText("All projects cleared");
         });
         p.addView(clearBtn);
-        return p;
+        sv.addView(p);
+        return sv;
+    }
+
+    private void deleteRecursive(File f) {
+        if (f.isDirectory() && f.listFiles() != null) {
+            for (File c : f.listFiles()) deleteRecursive(c);
+        }
+        f.delete();
     }
 
     private LinearLayout prefGroup(String title, String key, String[] opts, String def) {
@@ -258,7 +431,6 @@ public class MainActivity extends Activity {
         row.setOrientation(LinearLayout.HORIZONTAL);
         String cur = prefs.getString(key, def);
         List<TextView> btns = new ArrayList<>();
-
         for (String o : opts) {
             TextView b = new TextView(this);
             b.setText(o);
@@ -272,7 +444,7 @@ public class MainActivity extends Activity {
             b.setOnClickListener(v -> {
                 tapSound();
                 SharedPreferences.Editor ed = prefs.edit().putString(key, o);
-                if ("soundLabel".equals(key)) ed.putBoolean("sound", "On".equals(o));
+                if ("soundlabel".equals(key)) ed.putBoolean("sound", "On".equals(o));
                 ed.apply();
                 for (TextView other : btns) styleOpt(other, other == b);
             });
@@ -284,8 +456,8 @@ public class MainActivity extends Activity {
     }
 
     private void styleOpt(TextView b, boolean sel) {
-        b.setTextColor(sel ? 0xFF2B5B84 : 0xFF3A3A3C);
-        b.setBackground(boxBg(sel ? 0x142B5B84 : 0x66FFFFFF, sel ? 0xFF2B5B84 : 0xFFCECDC8, 1, 2));
+        b.setTextColor(sel ? 0xFF285884 : 0xFF3A3A3C);
+        b.setBackground(boxBg(sel ? 0xFFDCE7F2 : 0xFFF2F1ED, sel ? 0xFF285884 : 0xFFCECDC8, 1, 2));
     }
 
     private View buildNotes() {
@@ -304,29 +476,39 @@ public class MainActivity extends Activity {
         return p;
     }
 
+    private void updateHistoryButtons(boolean canUndo, boolean canRedo) {
+        if (undoBtn != null) {
+            undoBtn.setEnabled(canUndo);
+            undoBtn.setTextColor(canUndo ? 0xFF285884 : 0xFFB0AFA9);
+        }
+        if (redoBtn != null) {
+            redoBtn.setEnabled(canRedo);
+            redoBtn.setTextColor(canRedo ? 0xFF285884 : 0xFFB0AFA9);
+        }
+    }
+
     private View buildEditor() {
         FrameLayout wrap = new FrameLayout(this);
         LinearLayout col = new LinearLayout(this);
         col.setOrientation(LinearLayout.VERTICAL);
 
-        // Top Bar
         LinearLayout top = new LinearLayout(this);
         top.setOrientation(LinearLayout.HORIZONTAL);
         top.setGravity(Gravity.CENTER_VERTICAL);
-        top.setBackgroundColor(0xFFE9E8E4);
-        top.setPadding(dp(16), dp(10), dp(16), dp(10));
+        top.setId(9001); top.setBackgroundColor(0xFFE9E8E4);
+        top.setPadding(dp(14), dp(10), dp(14), dp(10));
 
         TextView back = new TextView(this);
         back.setText("\u2190");
-        back.setTextColor(0xFF2B5B84);
-        back.setTextSize(25);
-        back.setPadding(0, 0, dp(12), 0);
+        back.setTextColor(0xFF285884);
+        back.setTextSize(24);
+        back.setPadding(0, 0, dp(10), 0);
         back.setOnClickListener(v -> { tapSound(); showScreen(homeScreen); });
         top.addView(back);
 
         saveBtn = new TextView(this);
         saveBtn.setText("Save");
-        saveBtn.setTextColor(0xFF2B5B84);
+        saveBtn.setTextColor(0xFF285884);
         saveBtn.setTextSize(15);
         saveBtn.setPaintFlags(saveBtn.getPaintFlags() | Paint.UNDERLINE_TEXT_FLAG);
         saveBtn.setOnClickListener(v -> { tapSound(); saveProject(); });
@@ -341,6 +523,21 @@ public class MainActivity extends Activity {
         titleInput.setSingleLine(true);
         top.addView(titleInput, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
+        undoBtn = new TextView(this);
+        undoBtn.setText("\u21A9");
+        undoBtn.setTextSize(19);
+        undoBtn.setPadding(dp(6), dp(2), dp(6), dp(2));
+        undoBtn.setOnClickListener(v -> { tapSound(); canvasView.undo(); });
+        top.addView(undoBtn);
+
+        redoBtn = new TextView(this);
+        redoBtn.setText("\u21AA");
+        redoBtn.setTextSize(19);
+        redoBtn.setPadding(dp(6), dp(2), dp(10), dp(2));
+        redoBtn.setOnClickListener(v -> { tapSound(); canvasView.redo(); });
+        top.addView(redoBtn);
+        updateHistoryButtons(false, false);
+
         zoomLabel = new TextView(this);
         zoomLabel.setText("100%");
         zoomLabel.setTextColor(0xFF6E6D68);
@@ -352,42 +549,36 @@ public class MainActivity extends Activity {
         col.addView(top);
         col.addView(divider());
 
-        // Canvas
         canvasView = new InkCanvasView(this);
         canvasView.onTextEditRequest = () -> editActiveTextDialog();
-        canvasView.listener = pct -> zoomLabel.setText("" + pct + "%");
+        canvasView.listener = new CanvasListener(this);
         col.addView(canvasView, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         col.addView(divider());
 
-        // Bottom Bar
         LinearLayout bot = new LinearLayout(this);
         bot.setOrientation(LinearLayout.HORIZONTAL);
         bot.setGravity(Gravity.CENTER_VERTICAL);
-        bot.setBackgroundColor(0xFFE9E8E4);
+        bot.setId(9002); bot.setBackgroundColor(0xFFE9E8E4);
         bot.setPadding(dp(12), dp(8), dp(12), dp(8));
 
         btnBrush = roundToolBtn("\u270E", true, v -> {
             tapSound();
-            if (!"brush".equals(canvasView.tool)) { selectTool("brush"); }
-            else { togglePopup(brushPopup); }
+            if (!"brush".equals(canvasView.tool)) selectTool("brush");
+            else togglePopup(brushPopup);
         });
         bot.addView(btnBrush);
 
-        btnEraser = roundToolBtn("\u232B", false, v -> {
-            tapSound();
-            selectTool("eraser");
-        });
+        btnEraser = roundToolBtn("\u232B", false, v -> { tapSound(); selectTool("eraser"); });
         bot.addView(btnEraser);
 
         FrameLayout colorWrap = new FrameLayout(this);
         LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(dp(38), dp(38));
         clp.setMargins(0, 0, dp(8), 0);
         colorWrap.setLayoutParams(clp);
-        colorWrap.setBackground(boxBg(0x66FFFFFF, 0xFFC8C7C2, 1, 19));
+        colorWrap.setBackground(boxBg(0xFFF2F1ED, 0xFFC8C7C2, 1, 19));
         colorDot = new View(this);
         colorDot.setBackground(boxBg(0xFF1C1C1E, 0x33000000, 1, 9));
-        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER);
-        colorWrap.addView(colorDot, dlp);
+        colorWrap.addView(colorDot, new FrameLayout.LayoutParams(dp(18), dp(18), Gravity.CENTER));
         colorWrap.setOnClickListener(v -> { tapSound(); togglePopup(colorPopup); });
         btnColor = colorWrap;
         bot.addView(btnColor);
@@ -395,23 +586,15 @@ public class MainActivity extends Activity {
         sizeSlider = new SeekBar(this);
         sizeSlider.setMax(34);
         sizeSlider.setProgress(5);
-        sizeSlider.setOnSeekBarChangeListener(new SizeListener(this)); /*
-            public void onProgressChanged(SeekBar s, int p, boolean u) {
-                int val = Math.max(1, p + 1);
-                if ("eraser".equals(canvasView.tool)) canvasView.eraserSize = val;
-                else canvasView.brushSize = val;
-            }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
-        });
-        */ bot.addView(sizeSlider, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        sizeSlider.setOnSeekBarChangeListener(new SizeSeek(this));
+        bot.addView(sizeSlider, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
         btnText = roundToolBtn("T", false, v -> {
             tapSound();
             if (!"text".equals(canvasView.tool)) {
                 selectTool("text");
                 if (canvasView.layers.get(canvasView.activeLayer).texts.isEmpty()) canvasView.addTextNote();
-            } else { togglePopup(textPopup); }
+            } else togglePopup(textPopup);
         });
         bot.addView(btnText);
 
@@ -425,7 +608,6 @@ public class MainActivity extends Activity {
 
         col.addView(bot);
         wrap.addView(col);
-
         buildPopups(wrap);
         return wrap;
     }
@@ -444,8 +626,8 @@ public class MainActivity extends Activity {
     }
 
     private void styleToolBtn(View v, boolean active) {
-        v.setBackground(boxBg(active ? 0x1A2B5B84 : 0x66FFFFFF, active ? 0xFF2B5B84 : 0xFFC8C7C2, 1, 19));
-        if (v instanceof TextView) ((TextView) v).setTextColor(active ? 0xFF2B5B84 : 0xFF3A3A3C);
+        v.setBackground(boxBg(active ? 0xFFDCE7F2 : 0xFFF2F1ED, active ? 0xFF285884 : 0xFFC8C7C2, 1, 19));
+        if (v instanceof TextView) ((TextView) v).setTextColor(active ? 0xFF285884 : 0xFF3A3A3C);
     }
 
     private void selectTool(String t) {
@@ -487,274 +669,12 @@ public class MainActivity extends Activity {
         return p;
     }
 
-    private void buildPopups(FrameLayout wrap) {
-        // 1. Brush Popup
-        brushPopup = makePopup(Gravity.START, 150);
-        String[] brushes = {"Pen", "Highlighter", "Airbrush", "Brush"};
-        List<TextView> bOpts = new ArrayList<>();
-        for (String br : brushes) {
-            TextView o = new TextView(this);
-            o.setText(br);
-            o.setTextSize(14);
-            o.setPadding(dp(12), dp(8), dp(12), dp(8));
-            styleOpt(o, br.equals(canvasView.brushType));
-            o.setOnClickListener(v -> {
-                tapSound();
-                canvasView.brushType = br;
-                for (TextView x : bOpts) styleOpt(x, x == o);
-                selectTool("brush");
-            });
-            bOpts.add(o);
-            brushPopup.addView(o);
-        }
-        wrap.addView(brushPopup);
-
-        // 2. Color Popup (Spettro + HEX)
-        colorPopup = makePopup(Gravity.START, 240);
-        final float[] hsv = new float[]{0f, 0f, 0.11f};
-        EditText hexEt = new EditText(this);
-        hexEt.setText("#1C1C1E");
-        hexEt.setTextSize(14);
-        hexEt.setTypeface(Typeface.MONOSPACE);
-        hexEt.setSingleLine(true);
-
-        View svView = new SvView(this, hsv, null); /*
-            @Override protected void onDraw(Canvas c) {
-                int w = getWidth(), h = getHeight();
-                int hueCol = Color.HSVToColor(new float[]{hsv[0], 1f, 1f});
-                Paint p1 = new Paint();
-                p1.setShader(new LinearGradient(0, 0, w, 0, Color.WHITE, hueCol, Shader.TileMode.CLAMP));
-                c.drawRect(0, 0, w, h, p1);
-                Paint p2 = new Paint();
-                p2.setShader(new LinearGradient(0, 0, 0, h, Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP));
-                c.drawRect(0, 0, w, h, p2);
-                Paint th = new Paint(Paint.ANTI_ALIAS_FLAG);
-                th.setStyle(Paint.Style.STROKE);
-                th.setStrokeWidth(dp(2));
-                th.setColor(Color.WHITE);
-                c.drawCircle(hsv[1] * w, (1f - hsv[2]) * h, dp(6), th);
-            }
-        };
-        */ svView.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120)));
-
-        View hueView = new HueView(this, hsv, null); /*
-            @Override protected void onDraw(Canvas c) {
-                int w = getWidth(), h = getHeight();
-                int[] cols = {0xFFFF0000, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF, 0xFF0000FF, 0xFFFF00FF, 0xFFFF0000};
-                Paint p = new Paint();
-                p.setShader(new LinearGradient(0, 0, w, 0, cols, null, Shader.TileMode.CLAMP));
-                c.drawRect(0, 0, w, h, p);
-                Paint th = new Paint();
-                th.setColor(Color.WHITE);
-                c.drawRect(hsv[0] / 360f * w - dp(3), 0, hsv[0] / 360f * w + dp(3), h, th);
-            }
-        };
-        */ LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18));
-        hlp.setMargins(0, dp(8), 0, dp(8));
-        hueView.setLayoutParams(hlp);
-
-        Runnable applyColor = () -> {
-            int col = Color.HSVToColor(hsv);
-            canvasView.currentColor = col;
-            colorDot.setBackground(boxBg(col, 0x33000000, 1, 9));
-            hexEt.setText(String.format("#%06X", (0xFFFFFF & col)));
-            if ("text".equals(canvasView.tool) && canvasView.activeText != null) {
-                canvasView.activeText.color = col;
-                canvasView.invalidate();
-            }
-            svView.invalidate();
-            hueView.invalidate();
-        };
-
-        svView.setOnTouchListener((v, e) -> {
-            hsv[1] = Math.max(0f, Math.min(1f, e.getX() / v.getWidth()));
-            hsv[2] = 1f - Math.max(0f, Math.min(1f, e.getY() / v.getHeight()));
-            applyColor.run();
-            return true;
-        });
-        hueView.setOnTouchListener((v, e) -> {
-            hsv[0] = Math.max(0f, Math.min(360f, e.getX() / v.getWidth() * 360f));
-            applyColor.run();
-            return true;
-        });
-        hexEt.addTextChangedListener(new HexWatcher(this, hsv, colorDot)); /*
-            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
-            public void onTextChanged(CharSequence s, int a, int b, int c) {}
-            public void afterTextChanged(Editable s) {
-                String t = s.toString().trim();
-                if (!t.startsWith("#")) t = "#" + t;
-                if (t.matches("^#[0-9A-Fa-f]{6}$")) {
-                    int col = Color.parseColor(t);
-                    canvasView.currentColor = col;
-                    colorDot.setBackground(boxBg(col, 0x33000000, 1, 9));
-                    if ("text".equals(canvasView.tool) && canvasView.activeText != null) {
-                        canvasView.activeText.color = col;
-                        canvasView.invalidate();
-                    }
-                }
-            }
-        });
-
-        */ colorPopup.addView(svView);
-        colorPopup.addView(hueView);
-        colorPopup.addView(hexEt);
-        wrap.addView(colorPopup);
-
-        // 3. Text Popup
-        textPopup = makePopup(Gravity.END, 215);
-        TextView addTxtBtn = new TextView(this);
-        addTxtBtn.setText("+ Add text box");
-        addTxtBtn.setTextColor(Color.WHITE);
-        addTxtBtn.setBackgroundColor(0xFF2B5B84);
-        addTxtBtn.setGravity(Gravity.CENTER);
-        addTxtBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
-        addTxtBtn.setOnClickListener(v -> { tapSound(); textPopup.setVisibility(View.GONE); canvasView.addTextNote(); editActiveTextDialog(); });
-        textPopup.addView(addTxtBtn);
-
-        TextView editTxtBtn = new TextView(this);
-        editTxtBtn.setText("Edit text content");
-        editTxtBtn.setTextColor(0xFF2B5B84);
-        editTxtBtn.setGravity(Gravity.CENTER);
-        editTxtBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
-        editTxtBtn.setOnClickListener(v -> { tapSound(); textPopup.setVisibility(View.GONE); editActiveTextDialog(); });
-        textPopup.addView(editTxtBtn);
-
-        SeekBar tSize = new SeekBar(this);
-        tSize.setMax(40); tSize.setProgress(14);
-        tSize.setOnSeekBarChangeListener(new TSizeListener(this)); /*
-            public void onProgressChanged(SeekBar s, int p, boolean u) {
-                if (canvasView.activeText != null) { canvasView.activeText.size = 10 + p; canvasView.invalidate(); }
-            }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
-        });
-        */ textPopup.addView(tSize);
-
-        SeekBar tRot = new SeekBar(this);
-        tRot.setMax(360); tRot.setProgress(180);
-        tRot.setOnSeekBarChangeListener(new TRotListener(this)); /*
-            public void onProgressChanged(SeekBar s, int p, boolean u) {
-                if (canvasView.activeText != null) { canvasView.activeText.angle = p - 180; canvasView.invalidate(); }
-            }
-            public void onStartTrackingTouch(SeekBar s) {}
-            public void onStopTrackingTouch(SeekBar s) {}
-        });
-        */ textPopup.addView(tRot);
-
-        for (String fn : new String[]{"sans", "serif", "mono", "cursive"}) {
-            TextView fo = new TextView(this);
-            fo.setText(fn);
-            fo.setPadding(dp(10), dp(6), dp(10), dp(6));
-            fo.setOnClickListener(v -> {
-                tapSound();
-                if (canvasView.activeText != null) { canvasView.activeText.font = fn; canvasView.invalidate(); }
-            });
-            textPopup.addView(fo);
-        }
-        wrap.addView(textPopup);
-
-        // 4. Layers Popup
-        layersPopup = makePopup(Gravity.END, 225);
-        LinearLayout lHead = new LinearLayout(this);
-        lHead.setOrientation(LinearLayout.HORIZONTAL);
-        lHead.setGravity(Gravity.CENTER_VERTICAL);
-        TextView lTitle = new TextView(this);
-        lTitle.setText("LAYERS");
-        lTitle.setTextSize(11);
-        lTitle.setTextColor(0xFF6E6D68);
-        lHead.addView(lTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView lNew = new TextView(this);
-        lNew.setText("+ New");
-        lNew.setTextColor(Color.WHITE);
-        lNew.setBackgroundColor(0xFF2B5B84);
-        lNew.setPadding(dp(8), dp(4), dp(8), dp(4));
-        lNew.setOnClickListener(v -> { tapSound(); canvasView.addLayer(); refreshLayersList(); });
-        lHead.addView(lNew);
-        layersPopup.addView(lHead);
-
-        layersList = new LinearLayout(this);
-        layersList.setOrientation(LinearLayout.VERTICAL);
-        layersList.setPadding(0, dp(8), 0, 0);
-        layersPopup.addView(layersList);
-        wrap.addView(layersPopup);
-    }
-
-    private void editActiveTextDialog() {
-        if (canvasView.activeText == null) return;
-        EditText et = new EditText(this);
-        if (!"Write here...".equals(canvasView.activeText.text)) et.setText(canvasView.activeText.text);
-        new AlertDialog.Builder(this).setTitle("Text").setView(et)
-            .setPositiveButton("OK", (d, w) -> {
-                String val = et.getText().toString().trim();
-                canvasView.activeText.text = val.isEmpty() ? "Write here..." : val;
-                canvasView.invalidate();
-            }).setNegativeButton("Delete", (d, w) -> {
-                canvasView.layers.get(canvasView.activeLayer).texts.remove(canvasView.activeText);
-                canvasView.activeText = null;
-                canvasView.invalidate();
-            }).show();
-    }
-
-    private void refreshLayersList() {
-        layersList.removeAllViews();
-        for (int i = canvasView.layers.size() - 1; i >= 0; i--) {
-            final int idx = i;
-            InkCanvasView.Layer l = canvasView.layers.get(i);
-            boolean sel = idx == canvasView.activeLayer;
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.CENTER_VERTICAL);
-            row.setPadding(dp(8), dp(6), dp(8), dp(6));
-            row.setBackground(boxBg(sel ? 0x142B5B84 : 0x80FFFFFF, sel ? 0xFF2B5B84 : 0xFFCECDC8, 1, 2));
-            row.setOnClickListener(v -> { tapSound(); canvasView.activeLayer = idx; refreshLayersList(); });
-
-            TextView nm = new TextView(this);
-            nm.setText(l.name); nm.setTextSize(13);
-            nm.setTextColor(sel ? 0xFF2B5B84 : 0xFF3A3A3C);
-            row.addView(nm, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-            row.addView(miniBtn("\u2191", v -> {
-                if (idx < canvasView.layers.size() - 1) {
-                    Collections.swap(canvasView.layers, idx, idx + 1);
-                    canvasView.activeLayer = idx + 1;
-                    canvasView.invalidate(); refreshLayersList();
-                }
-            }));
-            row.addView(miniBtn("\u2193", v -> {
-                if (idx > 0) {
-                    Collections.swap(canvasView.layers, idx, idx - 1);
-                    canvasView.activeLayer = idx - 1;
-                    canvasView.invalidate(); refreshLayersList();
-                }
-            }));
-            row.addView(miniBtn(l.visible ? "Hide" : "Show", v -> {
-                l.visible = !l.visible; canvasView.invalidate(); refreshLayersList();
-            }));
-            if (canvasView.layers.size() > 1) {
-                row.addView(miniBtn("\u2715", v -> {
-                    canvasView.layers.remove(idx);
-                    canvasView.activeLayer = Math.max(0, canvasView.layers.size() - 1);
-                    canvasView.invalidate(); refreshLayersList();
-                }));
-            }
-            layersList.addView(row);
-        }
-    }
-
-    private TextView miniBtn(String t, View.OnClickListener c) {
-        TextView b = new TextView(this);
-        b.setText(t); b.setTextSize(11); b.setTextColor(0xFF3A3A3C);
-        b.setPadding(dp(6), dp(3), dp(6), dp(3));
-        b.setOnClickListener(v -> { tapSound(); c.onClick(v); });
-        return b;
-    }
-
     private void openEditor(String projId) {
         showScreen(editorScreen);
         canvasView.layers.clear();
         canvasView.activeText = null;
         canvasView.brushType = prefs.getString("brush", "Pen");
-        String sz = prefs.getString("sizeLabel", "Medium");
+        String sz = prefs.getString("sizelabel", "Medium");
         canvasView.brushSize = "Thin".equals(sz) ? 3f : ("Bold".equals(sz) ? 12f : 6f);
         if (projId == null) {
             currentProjectId = String.valueOf(System.currentTimeMillis());
@@ -764,6 +684,7 @@ public class MainActivity extends Activity {
             currentProjectId = projId;
             loadProject(projId);
         }
+        canvasView.notifyHistory();
         selectTool("brush");
     }
 
@@ -841,6 +762,7 @@ public class MainActivity extends Activity {
             notesList.addView(empty);
             return;
         }
+        Arrays.sort(dirs, (a, b) -> b.getName().compareTo(a.getName()));
         for (File d : dirs) {
             try {
                 BufferedReader br = new BufferedReader(new FileReader(new File(d, "meta.json")));
@@ -849,68 +771,110 @@ public class MainActivity extends Activity {
                 LinearLayout card = new LinearLayout(this);
                 card.setOrientation(LinearLayout.HORIZONTAL);
                 card.setGravity(Gravity.CENTER_VERTICAL);
-                card.setPadding(dp(14), dp(14), dp(14), dp(14));
-                card.setBackground(boxBg(0x73FFFFFF, 0xFFCECDC8, 1, 2));
-                LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-                lp.setMargins(0, 0, 0, dp(10));
-                card.setLayoutParams(lp);
-                card.setOnClickListener(v -> { tapSound(); openEditor(d.getName()); });
-
+                card.setPadding(dp(16), dp(16), dp(16), dp(16));
+                card.setBackground(boxBg(0xFFF2F1ED, 0xFFCECDC8, 1, 2));
+                LinearLayout.LayoutParams clp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                clp.setMargins(0, 0, 0, dp(10));
+                card.setLayoutParams(clp);
                 TextView t = new TextView(this);
                 t.setText(meta.optString("title", "Untitled"));
-                t.setTextSize(17); t.setTextColor(0xFF1C1C1E);
+                t.setTextSize(17); t.setTextColor(0xFF3A3A3C);
                 card.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-
-                card.addView(miniBtn("\u2715", v -> {
-                    for (File f : d.listFiles()) f.delete();
-                    d.delete(); openNotes();
-                }));
+                final String pid = d.getName();
+                card.setOnClickListener(v -> { tapSound(); openEditor(pid); });
+                TextView del = new TextView(this);
+                del.setText("\u2715"); del.setTextSize(15); del.setTextColor(0xFFBA3A34);
+                del.setPadding(dp(10), dp(4), dp(4), dp(4));
+                del.setOnClickListener(v -> { tapSound(); deleteRecursive(d); openNotes(); });
+                card.addView(del);
                 notesList.addView(card);
             } catch (Exception ignored) {}
+    }
+ }
+    private void refreshLayersList() {
+        layersList.removeAllViews();
+        for (int i = canvasView.layers.size() - 1; i >= 0; i--) {
+            final int idx = i;
+            InkCanvasView.Layer l = canvasView.layers.get(i);
+            boolean sel = idx == canvasView.activeLayer;
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(dp(8), dp(6), dp(8), dp(6));
+            row.setBackground(boxBg(sel ? 0xFFDCE7F2 : 0xFFF2F1ED, sel ? 0xFF285884 : 0xFFCECDC8, 1, 2));
+            row.setOnClickListener(v -> { tapSound(); canvasView.activeLayer = idx; canvasView.notifyHistory(); refreshLayersList(); });
+
+            TextView nm = new TextView(this);
+            nm.setText(l.name);
+            nm.setTextSize(13);
+            nm.setTextColor(sel ? 0xFF285884 : 0xFF3A3A3C);
+            row.addView(nm, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+            row.addView(miniBtn("\u2191", v -> {
+                if (idx < canvasView.layers.size() - 1) {
+                    Collections.swap(canvasView.layers, idx, idx + 1);
+                    canvasView.activeLayer = idx + 1;
+                    canvasView.invalidate(); refreshLayersList();
+                }
+            }));
+            row.addView(miniBtn("\u2193", v -> {
+                if (idx > 0) {
+                    Collections.swap(canvasView.layers, idx, idx - 1);
+                    canvasView.activeLayer = idx - 1;
+                    canvasView.invalidate(); refreshLayersList();
+                }
+            }));
+            row.addView(miniBtn(l.visible ? "Hide" : "Show", v -> {
+                l.visible = !l.visible; canvasView.invalidate(); refreshLayersList();
+            }));
+            if (canvasView.layers.size() > 1) {
+                row.addView(miniBtn("\u2715", v -> {
+                    canvasView.layers.remove(idx);
+                    canvasView.activeLayer = Math.max(0, canvasView.layers.size() - 1);
+                    canvasView.notifyHistory();
+                    canvasView.invalidate(); refreshLayersList();
+                }));
+            }
+            layersList.addView(row);
         }
     }
 
-    static class SizeListener implements SeekBar.OnSeekBarChangeListener {
-        MainActivity a; SizeListener(MainActivity a) { this.a = a; }
-        public void onProgressChanged(SeekBar s, int p, boolean u) { int val = Math.max(1, p + 1); if ("eraser".equals(a.canvasView.tool)) a.canvasView.eraserSize = val; else a.canvasView.brushSize = val; }
-        public void onStartTrackingTouch(SeekBar s) {}
-        public void onStopTrackingTouch(SeekBar s) {}
+    private TextView miniBtn(String t, View.OnClickListener c) {
+        TextView b = new TextView(this);
+        b.setText(t); b.setTextSize(11); b.setTextColor(0xFF3A3A3C);
+        b.setPadding(dp(6), dp(3), dp(6), dp(3));
+        b.setOnClickListener(v -> { tapSound(); c.onClick(v); });
+        return b;
     }
-    static class TSizeListener implements SeekBar.OnSeekBarChangeListener {
-        MainActivity a; TSizeListener(MainActivity a) { this.a = a; }
-        public void onProgressChanged(SeekBar s, int p, boolean u) { if (a.canvasView.activeText != null) { a.canvasView.activeText.size = 10 + p; a.canvasView.invalidate(); } }
-        public void onStartTrackingTouch(SeekBar s) {}
-        public void onStopTrackingTouch(SeekBar s) {}
-    }
-    static class TRotListener implements SeekBar.OnSeekBarChangeListener {
-        MainActivity a; TRotListener(MainActivity a) { this.a = a; }
-        public void onProgressChanged(SeekBar s, int p, boolean u) { if (a.canvasView.activeText != null) { a.canvasView.activeText.angle = p - 180; a.canvasView.invalidate(); } }
-        public void onStartTrackingTouch(SeekBar s) {}
-        public void onStopTrackingTouch(SeekBar s) {}
-    }
-    static class SvView extends View {
+
+    static class SVView extends View {
         MainActivity a; float[] hsv; Runnable apply;
-        SvView(MainActivity a, float[] hsv, Runnable apply) { super(a); this.a = a; this.hsv = hsv; this.apply = apply; }
+        SVView(MainActivity a, float[] hsv, Runnable apply) { super(a); this.a = a; this.hsv = hsv; this.apply = apply; }
         protected void onDraw(Canvas c) {
             int w = getWidth(), h = getHeight();
             int hueCol = Color.HSVToColor(new float[]{hsv[0], 1f, 1f});
-            Paint p1 = new Paint(); p1.setShader(new LinearGradient(0, 0, w, 0, Color.WHITE, hueCol, Shader.TileMode.CLAMP)); c.drawRect(0, 0, w, h, p1);
-            Paint p2 = new Paint(); p2.setShader(new LinearGradient(0, 0, 0, h, Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP)); c.drawRect(0, 0, w, h, p2);
+            Paint p1 = new Paint(); p1.setShader(new LinearGradient(0, 0, w, 0, Color.WHITE, hueCol, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p1);
+            Paint p2 = new Paint(); p2.setShader(new LinearGradient(0, 0, 0, h, Color.TRANSPARENT, Color.BLACK, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p2);
             Paint th = new Paint(Paint.ANTI_ALIAS_FLAG); th.setStyle(Paint.Style.STROKE); th.setStrokeWidth(a.dp(2)); th.setColor(Color.WHITE);
             c.drawCircle(hsv[1] * w, (1f - hsv[2]) * h, a.dp(6), th);
         }
     }
+
     static class HueView extends View {
         MainActivity a; float[] hsv; Runnable apply;
         HueView(MainActivity a, float[] hsv, Runnable apply) { super(a); this.a = a; this.hsv = hsv; this.apply = apply; }
         protected void onDraw(Canvas c) {
             int w = getWidth(), h = getHeight();
             int[] cols = {0xFFFF0000, 0xFFFFFF00, 0xFF00FF00, 0xFF00FFFF, 0xFF0000FF, 0xFFFF00FF, 0xFFFF0000};
-            Paint p = new Paint(); p.setShader(new LinearGradient(0, 0, w, 0, cols, null, Shader.TileMode.CLAMP)); c.drawRect(0, 0, w, h, p);
+            Paint p = new Paint(); p.setShader(new LinearGradient(0, 0, w, 0, cols, null, Shader.TileMode.CLAMP));
+            c.drawRect(0, 0, w, h, p);
             Paint th = new Paint(Paint.ANTI_ALIAS_FLAG); th.setColor(Color.WHITE);
             c.drawRect(hsv[0] / 360f * w - a.dp(3), 0, hsv[0] / 360f * w + a.dp(3), h, th);
         }
     }
+
     static class HexWatcher implements TextWatcher {
         MainActivity a; float[] hsv; View dot;
         HexWatcher(MainActivity a, float[] hsv, View dot) { this.a = a; this.hsv = hsv; this.dot = dot; }
@@ -921,11 +885,34 @@ public class MainActivity extends Activity {
             if (!t.startsWith("#")) t = "#" + t;
             if (t.matches("^#[0-9A-Fa-f]{6}$")) {
                 int col = Color.parseColor(t);
+                Color.colorToHSV(col, hsv);
                 a.canvasView.currentColor = col;
                 dot.setBackground(a.boxBg(col, 0x33000000, 1, 9));
-                if ("text".equals(a.canvasView.tool) && a.canvasView.activeText != null) { a.canvasView.activeText.color = col; a.canvasView.invalidate(); }
+                if ("text".equals(a.canvasView.tool) && a.canvasView.activeText != null) {
+                    a.canvasView.activeText.color = col; a.canvasView.invalidate();
+                }
             }
         }
+    }
+
+    static class TSizeListener implements SeekBar.OnSeekBarChangeListener {
+        MainActivity a;
+        TSizeListener(MainActivity a) { this.a = a; }
+        public void onProgressChanged(SeekBar s, int p, boolean u) {
+            if (a.canvasView.activeText != null) { a.canvasView.activeText.size = 10 + p; a.canvasView.invalidate(); }
+        }
+        public void onStartTrackingTouch(SeekBar s) { if (a.canvasView.activeText != null) a.canvasView.saveUndoState(); }
+        public void onStopTrackingTouch(SeekBar s) {}
+    }
+
+    static class TRotListener implements SeekBar.OnSeekBarChangeListener {
+        MainActivity a;
+        TRotListener(MainActivity a) { this.a = a; }
+        public void onProgressChanged(SeekBar s, int p, boolean u) {
+            if (a.canvasView.activeText != null) { a.canvasView.activeText.angle = p - 180; a.canvasView.invalidate(); }
+        }
+        public void onStartTrackingTouch(SeekBar s) { if (a.canvasView.activeText != null) a.canvasView.saveUndoState(); }
+        public void onStopTrackingTouch(SeekBar s) {}
     }
 
     static class ZoomIconDrawable extends android.graphics.drawable.Drawable {
@@ -933,10 +920,8 @@ public class MainActivity extends Activity {
         ZoomIconDrawable(int size, int color) { this.size = size; this.color = color; setBounds(0, 0, size, size); }
         public void draw(Canvas c) {
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setStyle(Paint.Style.STROKE);
-            p.setColor(color);
-            p.setStrokeWidth(size * 0.13f);
-            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStyle(Paint.Style.STROKE); p.setColor(color);
+            p.setStrokeWidth(size * 0.13f); p.setStrokeCap(Paint.Cap.ROUND);
             float r = size * 0.30f, cx = size * 0.42f, cy = size * 0.42f;
             c.drawCircle(cx, cy, r, p);
             c.drawLine(cx + r * 0.72f, cy + r * 0.72f, size * 0.88f, size * 0.88f, p);
@@ -944,5 +929,181 @@ public class MainActivity extends Activity {
         public void setAlpha(int a) {}
         public void setColorFilter(ColorFilter cf) {}
         public int getOpacity() { return PixelFormat.TRANSLUCENT; }
+    }
+
+    private void editActiveTextDialog() {
+        if (canvasView.activeText == null) return;
+        EditText et = new EditText(this);
+        if (!"Write here...".equals(canvasView.activeText.text)) et.setText(canvasView.activeText.text);
+        new AlertDialog.Builder(this).setTitle("Text").setView(et)
+            .setPositiveButton("OK", (d, w) -> {
+                canvasView.saveUndoState();
+                String val = et.getText().toString().trim();
+                canvasView.activeText.text = val.isEmpty() ? "Write here..." : val;
+                canvasView.invalidate();
+            })
+            .setNegativeButton("Delete", (d, w) -> {
+                canvasView.saveUndoState();
+                canvasView.layers.get(canvasView.activeLayer).texts.remove(canvasView.activeText);
+                canvasView.activeText = null;
+                canvasView.invalidate();
+            }).show();
+    }
+
+    private void buildPopups(FrameLayout wrap) {
+        brushPopup = makePopup(Gravity.START, 150);
+        String[] brushes = {"Pen", "Highlighter", "Airbrush", "Brush"};
+        List<TextView> bOpts = new ArrayList<>();
+        for (String br : brushes) {
+            TextView o = new TextView(this);
+            o.setText(br);
+            o.setTextSize(14);
+            o.setPadding(dp(12), dp(8), dp(12), dp(8));
+            styleOpt(o, br.equals(canvasView.brushType));
+            o.setOnClickListener(v -> {
+                tapSound();
+                canvasView.brushType = br;
+                for (TextView x : bOpts) styleOpt(x, x == o);
+                selectTool("brush");
+            });
+            bOpts.add(o);
+            brushPopup.addView(o);
+        }
+        wrap.addView(brushPopup);
+
+        colorPopup = makePopup(Gravity.START, 240);
+        final float[] hsv = new float[]{0f, 0f, 0.11f};
+        EditText hexEt = new EditText(this);
+        hexEt.setText("#1C1C1E");
+        hexEt.setTextSize(14);
+        hexEt.setTypeface(Typeface.MONOSPACE);
+        hexEt.setSingleLine(true);
+
+        View svView = new SVView(this, hsv, null);
+        svView.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(120)));
+
+        View hueView = new HueView(this, hsv, null);
+        LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(18));
+        hlp.setMargins(0, dp(8), 0, dp(8));
+        hueView.setLayoutParams(hlp);
+
+        Runnable applyColor = () -> {
+            int col = Color.HSVToColor(hsv);
+            canvasView.currentColor = col;
+            colorDot.setBackground(boxBg(col, 0x33000000, 1, 9));
+            hexEt.setText(String.format("#%06X", (0xFFFFFF & col)));
+            if ("text".equals(canvasView.tool) && canvasView.activeText != null) {
+                canvasView.activeText.color = col;
+                canvasView.invalidate();
+            }
+            svView.invalidate();
+            hueView.invalidate();
+        };
+
+        svView.setOnTouchListener((v, e) -> {
+            hsv[1] = Math.max(0f, Math.min(1f, e.getX() / v.getWidth()));
+            hsv[2] = 1f - Math.max(0f, Math.min(1f, e.getY() / v.getHeight()));
+            applyColor.run();
+            return true;
+        });
+        hueView.setOnTouchListener((v, e) -> {
+            hsv[0] = Math.max(0f, Math.min(360f, e.getX() / v.getWidth() * 360f));
+            applyColor.run();
+            return true;
+        });
+        hexEt.addTextChangedListener(new HexWatcher(this, hsv, colorDot));
+        colorPopup.addView(svView);
+        colorPopup.addView(hueView);
+        colorPopup.addView(hexEt);
+        wrap.addView(colorPopup);
+
+        textPopup = makePopup(Gravity.END, 215);
+        TextView addTxtBtn = new TextView(this);
+        addTxtBtn.setText("+ Add text box");
+        addTxtBtn.setTextColor(Color.WHITE);
+        addTxtBtn.setBackgroundColor(0xFF285884);
+        addTxtBtn.setGravity(Gravity.CENTER);
+        addTxtBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        addTxtBtn.setOnClickListener(v -> { tapSound(); textPopup.setVisibility(View.GONE); canvasView.addTextNote(); editActiveTextDialog(); });
+        textPopup.addView(addTxtBtn);
+
+        TextView editTxtBtn = new TextView(this);
+        editTxtBtn.setText("Edit text content");
+        editTxtBtn.setTextColor(0xFF285884);
+        editTxtBtn.setGravity(Gravity.CENTER);
+        editTxtBtn.setPadding(dp(8), dp(8), dp(8), dp(8));
+        editTxtBtn.setOnClickListener(v -> { tapSound(); textPopup.setVisibility(View.GONE); editActiveTextDialog(); });
+        textPopup.addView(editTxtBtn);
+
+        SeekBar tSize = new SeekBar(this);
+        tSize.setMax(40); tSize.setProgress(14);
+        tSize.setOnSeekBarChangeListener(new TSizeListener(this));
+        textPopup.addView(tSize);
+
+        SeekBar tRot = new SeekBar(this);
+        tRot.setMax(360); tRot.setProgress(180);
+        tRot.setOnSeekBarChangeListener(new TRotListener(this));
+        textPopup.addView(tRot);
+
+        for (String fn : new String[]{"sans", "serif", "mono", "cursive"}) {
+            TextView fo = new TextView(this);
+            fo.setText(fn);
+            fo.setPadding(dp(10), dp(6), dp(10), dp(6));
+            fo.setOnClickListener(v -> {
+                tapSound();
+                if (canvasView.activeText != null) {
+                    canvasView.saveUndoState();
+                    canvasView.activeText.font = fn;
+                    canvasView.invalidate();
+                }
+            });
+            textPopup.addView(fo);
+        }
+        wrap.addView(textPopup);
+
+        layersPopup = makePopup(Gravity.END, 225);
+        LinearLayout lHead = new LinearLayout(this);
+        lHead.setOrientation(LinearLayout.HORIZONTAL);
+        lHead.setGravity(Gravity.CENTER_VERTICAL);
+        TextView lTitle = new TextView(this);
+        lTitle.setText("LAYERS");
+        lTitle.setTextSize(11);
+        lTitle.setTextColor(0xFF6E6D68);
+        lHead.addView(lTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+        TextView lNew = new TextView(this);
+        lNew.setText("+ New");
+        lNew.setTextColor(Color.WHITE);
+        lNew.setBackgroundColor(0xFF285884);
+        lNew.setPadding(dp(8), dp(4), dp(8), dp(4));
+        lNew.setOnClickListener(v -> { tapSound(); canvasView.addLayer(); refreshLayersList(); });
+        lHead.addView(lNew);
+        layersPopup.addView(lHead);
+
+        layersList = new LinearLayout(this);
+        layersList.setOrientation(LinearLayout.VERTICAL);
+        layersList.setPadding(0, dp(8), 0, 0);
+        layersPopup.addView(layersList);
+        wrap.addView(layersPopup);
+    }
+    static class BgSeek implements SeekBar.OnSeekBarChangeListener {
+        MainActivity a; BgSeek(MainActivity a) { this.a = a; }
+        public void onProgressChanged(SeekBar s, int p, boolean u) { a.prefs.edit().putInt("bg_opacity", p).apply(); a.applyCustomBackground(); }
+        public void onStartTrackingTouch(SeekBar s) {}
+        public void onStopTrackingTouch(SeekBar s) {}
+    }
+    static class SizeSeek implements SeekBar.OnSeekBarChangeListener {
+        MainActivity a; SizeSeek(MainActivity a) { this.a = a; }
+        public void onProgressChanged(SeekBar s, int p, boolean u) {
+            int val = Math.max(1, p + 1);
+            if ("eraser".equals(a.canvasView.tool)) a.canvasView.eraserSize = val; else a.canvasView.brushSize = val;
+        }
+        public void onStartTrackingTouch(SeekBar s) {}
+        public void onStopTrackingTouch(SeekBar s) {}
+    }
+    static class CanvasListener implements InkCanvasView.OnViewChanged {
+        MainActivity a; CanvasListener(MainActivity a) { this.a = a; }
+        public void onZoom(int pct) { a.zoomLabel.setText(pct + "%"); }
+        public void onHistoryChanged(boolean canUndo, boolean canRedo) { a.updateHistoryButtons(canUndo, canRedo); }
     }
 }
